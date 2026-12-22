@@ -1,0 +1,389 @@
+import Foundation
+import Testing
+@testable import PomoCore
+
+@Suite("TimeFormatting")
+struct TimeFormattingTests {
+    @Test("Ceiling display seconds handles boundaries accurately")
+    func displaySecondsCeiling() {
+        #expect(TimeFormatting.displaySeconds(from: 1500.0) == 1500)
+        #expect(TimeFormatting.displaySeconds(from: 1499.99) == 1500)
+        #expect(TimeFormatting.displaySeconds(from: 1499.01) == 1500)
+        #expect(TimeFormatting.displaySeconds(from: 1499.0) == 1499)
+        #expect(TimeFormatting.displaySeconds(from: 0.99) == 1)
+        #expect(TimeFormatting.displaySeconds(from: 0.001) == 1)
+        #expect(TimeFormatting.displaySeconds(from: 0.0) == 0)
+        #expect(TimeFormatting.displaySeconds(from: -5.0) == 0)
+        #expect(TimeFormatting.displaySeconds(from: .nan) == 0)
+        #expect(TimeFormatting.displaySeconds(from: .infinity) == 0)
+    }
+
+    @Test("Formats MM:SS cleanly including long durations and clamped negatives")
+    func formatMMSS() {
+        #expect(TimeFormatting.format(seconds: 0) == "00:00")
+        #expect(TimeFormatting.format(seconds: 1) == "00:01")
+        #expect(TimeFormatting.format(seconds: 59) == "00:59")
+        #expect(TimeFormatting.format(seconds: 60) == "01:00")
+        #expect(TimeFormatting.format(seconds: 299) == "04:59")
+        #expect(TimeFormatting.format(seconds: 1500) == "25:00")
+        #expect(TimeFormatting.format(seconds: 5400) == "90:00")
+        #expect(TimeFormatting.format(seconds: -10) == "00:00")
+    }
+
+    @Test("Next tick delay self-corrects around second boundaries")
+    func nextTickDelaySelfCorrection() {
+        let overshoot: TimeInterval = 0.005
+
+        // Fresh start at exact integer second -> 1.005s
+        #expect(abs(TimeFormatting.nextTickDelay(remaining: 1500.0, overshoot: overshoot) - 1.005) < 0.0001)
+
+        // Subsequent wake 5ms after boundary -> exactly 1.000s to next wake
+        #expect(abs(TimeFormatting.nextTickDelay(remaining: 1498.995, overshoot: overshoot) - 1.000) < 0.0001)
+
+        // OS delayed wake by 35ms -> shortens next delay to 0.970s to stay on phase
+        #expect(abs(TimeFormatting.nextTickDelay(remaining: 1496.965, overshoot: overshoot) - 0.970) < 0.0001)
+
+        // Last fractional second -> wakes 5ms past 0
+        #expect(abs(TimeFormatting.nextTickDelay(remaining: 0.4, overshoot: overshoot) - 0.405) < 0.0001)
+
+        // Expired -> 0
+        #expect(TimeFormatting.nextTickDelay(remaining: 0.0, overshoot: overshoot) == 0)
+        #expect(TimeFormatting.nextTickDelay(remaining: -1.0, overshoot: overshoot) == 0)
+    }
+}
+
+@Suite("PomodoroEngine")
+struct PomodoroEngineTests {
+    private let epoch = Date(timeIntervalSince1970: 1_700_000_000)
+
+    @Test("Starts with default 25-minute Focus idle state")
+    func initialState() {
+        let engine = PomodoroEngine()
+        #expect(engine.phase == .focus)
+        #expect(engine.isIdle)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+        #expect(engine.formattedTime(at: epoch) == "25:00")
+        #expect(engine.progress(at: epoch) == 0)
+        #expect(engine.nextTickDelay(at: epoch) == nil)
+    }
+
+    @Test("Wall-clock countdown has zero drift over arbitrary intervals")
+    func driftFreeCountdown() {
+        var engine = PomodoroEngine()
+        engine.start(at: epoch)
+
+        #expect(engine.isRunning)
+        #expect(engine.formattedTime(at: epoch) == "25:00")
+        #expect(engine.formattedTime(at: epoch.addingTimeInterval(0.4)) == "25:00")
+        #expect(engine.formattedTime(at: epoch.addingTimeInterval(1.0)) == "24:59")
+        #expect(engine.formattedTime(at: epoch.addingTimeInterval(600.0)) == "15:00")
+        #expect(engine.formattedTime(at: epoch.addingTimeInterval(1499.5)) == "00:01")
+        #expect(abs(engine.progress(at: epoch.addingTimeInterval(750.0)) - 0.5) < 0.0001)
+        #expect(engine.reconcile(at: epoch.addingTimeInterval(1499.9)) == nil)
+    }
+
+    @Test("Pause and resume preserve exact remaining time")
+    func pauseAndResume() {
+        var engine = PomodoroEngine()
+        engine.start(at: epoch)
+
+        let pauseTime = epoch.addingTimeInterval(123.4)
+        let completion = engine.pause(at: pauseTime)
+        #expect(completion == nil)
+        #expect(engine.isPaused)
+        #expect(abs(engine.remainingTime(at: pauseTime) - 1376.6) < 0.0001)
+        #expect(engine.nextTickDelay(at: pauseTime) == nil)
+
+        // Time passing while paused does not reduce remaining time
+        let muchLater = pauseTime.addingTimeInterval(3600)
+        #expect(abs(engine.remainingTime(at: muchLater) - 1376.6) < 0.0001)
+        #expect(engine.reconcile(at: muchLater) == nil)
+
+        // Resume sets a new wall-clock endDate from resume time
+        engine.resume(at: muchLater)
+        #expect(engine.isRunning)
+        #expect(abs(engine.remainingTime(at: muchLater) - 1376.6) < 0.0001)
+        #expect(abs(engine.remainingTime(at: muchLater.addingTimeInterval(100)) - 1276.6) < 0.0001)
+    }
+
+    @Test("Pausing at or past endDate completes phase cleanly instead of pausing at 00:00")
+    func pausePastEndDateCompletes() {
+        var engine = PomodoroEngine()
+        engine.start(at: epoch)
+
+        let afterEnd = epoch.addingTimeInterval(1505)
+        let event = engine.pause(at: afterEnd)
+
+        #expect(event != nil)
+        #expect(event?.completedPhase == .focus)
+        #expect(event?.nextPhase == .shortBreak)
+        #expect(engine.phase == .shortBreak)
+        #expect(engine.isIdle)
+    }
+
+    @Test("Reset returns current phase to idle without losing cycle progress")
+    func resetPreservesPhaseAndCycle() {
+        var engine = PomodoroEngine(
+            settings: .default,
+            phase: .shortBreak,
+            status: .idle,
+            completedFocusSessionsInCycle: 2
+        )
+        engine.start(at: epoch)
+        engine.reset()
+
+        #expect(engine.isIdle)
+        #expect(engine.phase == .shortBreak)
+        #expect(engine.completedFocusSessionsInCycle == 2)
+        #expect(engine.formattedTime(at: epoch.addingTimeInterval(100)) == "05:00")
+
+        engine.resetCycle()
+        #expect(engine.isIdle)
+        #expect(engine.phase == .focus)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+    }
+
+    @Test("Skip phase advances cleanly without crediting incomplete focus sessions")
+    func skipPhaseTransitions() {
+        var engine = PomodoroEngine()
+        engine.start(at: epoch)
+
+        // Skip focus -> short break (0 completed)
+        engine.skipPhase()
+        #expect(engine.phase == .shortBreak)
+        #expect(engine.isIdle)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+
+        // Skip short break -> focus (still 0 completed)
+        engine.skipPhase()
+        #expect(engine.phase == .focus)
+        #expect(engine.isIdle)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+
+        // Skip long break -> focus and resets cycle count to 0
+        var longBreakEngine = PomodoroEngine(
+            settings: .default,
+            phase: .longBreak,
+            status: .idle,
+            completedFocusSessionsInCycle: 4
+        )
+        longBreakEngine.skipPhase()
+        #expect(longBreakEngine.phase == .focus)
+        #expect(longBreakEngine.isIdle)
+        #expect(longBreakEngine.completedFocusSessionsInCycle == 0)
+    }
+
+    @Test("Full 4-session Pomodoro cadence transitions Focus -> Short Break -> Long Break -> Focus")
+    func fullPomodoroCadence() {
+        var engine = PomodoroEngine(settings: PomodoroSettings(
+            focusMinutes: 25,
+            shortBreakMinutes: 5,
+            longBreakMinutes: 15,
+            sessionsPerCycle: 4,
+            autoStartNextPhase: false
+        ))
+        var now = epoch
+
+        for session in 1...3 {
+            #expect(engine.phase == .focus)
+            engine.start(at: now)
+            now = now.addingTimeInterval(25 * 60)
+
+            let focusEvent = engine.reconcile(at: now)
+            #expect(focusEvent?.completedPhase == .focus)
+            #expect(focusEvent?.nextPhase == .shortBreak)
+            #expect(focusEvent?.completedFocusSessionsInCycle == session)
+            #expect(engine.phase == .shortBreak)
+            #expect(engine.isIdle)
+
+            engine.start(at: now)
+            now = now.addingTimeInterval(5 * 60)
+
+            let breakEvent = engine.reconcile(at: now)
+            #expect(breakEvent?.completedPhase == .shortBreak)
+            #expect(breakEvent?.nextPhase == .focus)
+            #expect(engine.phase == .focus)
+            #expect(engine.isIdle)
+        }
+
+        // 4th focus session leads to Long Break
+        engine.start(at: now)
+        now = now.addingTimeInterval(25 * 60)
+        let fourthFocus = engine.reconcile(at: now)
+        #expect(fourthFocus?.completedPhase == .focus)
+        #expect(fourthFocus?.nextPhase == .longBreak)
+        #expect(fourthFocus?.completedFocusSessionsInCycle == 4)
+        #expect(engine.phase == .longBreak)
+        #expect(engine.formattedTime(at: now) == "15:00")
+
+        // Completing Long Break resets cycle back to 0 and Focus
+        engine.start(at: now)
+        now = now.addingTimeInterval(15 * 60)
+        let longBreakEvent = engine.reconcile(at: now)
+        #expect(longBreakEvent?.completedPhase == .longBreak)
+        #expect(longBreakEvent?.nextPhase == .focus)
+        #expect(longBreakEvent?.completedFocusSessionsInCycle == 0)
+        #expect(engine.phase == .focus)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+    }
+
+    @Test("Sleep/wake far past endDate triggers single completion and guards against duplicates")
+    func sleepWakePastEndDateSingleCompletion() {
+        var engine = PomodoroEngine(settings: PomodoroSettings(autoStartNextPhase: false))
+        engine.start(at: epoch)
+
+        // Mac sleeps and wakes 2 hours after start (95 minutes overdue)
+        let wakeTime = epoch.addingTimeInterval(2 * 3600)
+        let first = engine.reconcile(at: wakeTime)
+        let second = engine.reconcile(at: wakeTime)
+        let third = engine.reconcile(at: wakeTime.addingTimeInterval(5))
+
+        #expect(first != nil)
+        #expect(first?.completedPhase == .focus)
+        #expect(first?.nextPhase == .shortBreak)
+        #expect(first?.autoStartedNextPhase == false)
+        #expect(abs((first?.overdueInterval ?? 0) - (95 * 60)) < 0.001)
+        #expect(second == nil)
+        #expect(third == nil)
+        #expect(engine.phase == .shortBreak)
+        #expect(engine.isIdle)
+    }
+
+    @Test("Auto-start next phase starts timely completions and stays idle after long sleep")
+    func autoStartTimelyVsLongSleep() {
+        var timely = PomodoroEngine(settings: PomodoroSettings(autoStartNextPhase: true))
+        timely.start(at: epoch)
+
+        let justPastEnd = epoch.addingTimeInterval(25 * 60 + 0.01)
+        let timelyEvent = timely.reconcile(at: justPastEnd)
+        #expect(timelyEvent?.autoStartedNextPhase == true)
+        #expect(timely.phase == .shortBreak)
+        #expect(timely.isRunning)
+        #expect(timely.formattedTime(at: justPastEnd) == "05:00")
+        // Duplicate reconcile immediately after auto-start must not re-fire
+        #expect(timely.reconcile(at: justPastEnd) == nil)
+
+        var slept = PomodoroEngine(settings: PomodoroSettings(autoStartNextPhase: true))
+        slept.start(at: epoch)
+
+        // Wake 10 minutes past endDate (> 60s grace window)
+        let lateWake = epoch.addingTimeInterval(25 * 60 + 600)
+        let lateEvent = slept.reconcile(at: lateWake)
+        #expect(lateEvent?.completedPhase == .focus)
+        #expect(lateEvent?.nextPhase == .shortBreak)
+        #expect(lateEvent?.autoStartedNextPhase == false)
+        #expect(slept.phase == .shortBreak)
+        #expect(slept.isIdle)
+        #expect(slept.reconcile(at: lateWake) == nil)
+    }
+
+    @Test("Updating settings reflects immediately when idle and preserves active countdown and progress when running")
+    func updateSettingsBehavior() {
+        var engine = PomodoroEngine()
+        engine.updateSettings(PomodoroSettings(focusMinutes: 30, shortBreakMinutes: 7, longBreakMinutes: 20))
+        #expect(engine.formattedTime(at: epoch) == "30:00")
+
+        // Start 30m timer, advance 15m (50% progress), then lower focus setting to 10m
+        engine.start(at: epoch)
+        let midpoint = epoch.addingTimeInterval(15 * 60)
+        engine.updateSettings(PomodoroSettings(focusMinutes: 10))
+        #expect(engine.formattedTime(at: midpoint) == "15:00")
+        #expect(abs(engine.progress(at: midpoint) - 0.5) < 0.0001)
+
+        // Reset picks up the new 10m duration
+        engine.reset()
+        #expect(engine.formattedTime(at: midpoint) == "10:00")
+        #expect(engine.progress(at: midpoint) == 0)
+    }
+
+    @Test("Backwards clock jump clamps remaining time to active session duration")
+    func backwardsClockJumpClamped() {
+        var engine = PomodoroEngine()
+        engine.start(at: epoch)
+
+        let earlierClock = epoch.addingTimeInterval(-3600)
+        #expect(engine.remainingTime(at: earlierClock) == 1500)
+        #expect(engine.formattedTime(at: earlierClock) == "25:00")
+        #expect(engine.progress(at: earlierClock) == 0)
+
+        // Pausing during a backwards clock jump must not bake inflated duration into paused state
+        let event = engine.pause(at: earlierClock)
+        #expect(event == nil)
+        #expect(engine.remainingTime(at: earlierClock) == 1500)
+        #expect(engine.formattedTime(at: earlierClock) == "25:00")
+    }
+
+    @Test("Reducing sessionsPerCycle mid-cycle preserves completedFocusSessionsInCycle invariant")
+    func reducedSessionsPerCycleClampsOnCompletion() {
+        var engine = PomodoroEngine(
+            settings: PomodoroSettings(sessionsPerCycle: 4),
+            phase: .focus,
+            status: .idle,
+            completedFocusSessionsInCycle: 3
+        )
+        engine.updateSettings(PomodoroSettings(sessionsPerCycle: 2))
+        #expect(engine.completedFocusSessionsInCycle == 2)
+
+        engine.start(at: epoch)
+        let event = engine.reconcile(at: epoch.addingTimeInterval(25 * 60))
+        #expect(event?.nextPhase == .longBreak)
+        #expect(engine.completedFocusSessionsInCycle == 2)
+        #expect(engine.completedFocusSessionsInCycle <= engine.settings.sessionsPerCycle)
+    }
+}
+
+@Suite("PomodoroSettings & Persistence")
+struct PomodoroSettingsTests {
+    @Test("Clamps out-of-range settings safely")
+    func clampsInvalidValues() {
+        let clampedLow = PomodoroSettings(
+            focusMinutes: 0,
+            shortBreakMinutes: -5,
+            longBreakMinutes: 0,
+            sessionsPerCycle: 1
+        )
+        #expect(clampedLow.focusMinutes == 1)
+        #expect(clampedLow.shortBreakMinutes == 1)
+        #expect(clampedLow.longBreakMinutes == 1)
+        #expect(clampedLow.sessionsPerCycle == 2)
+
+        let clampedHigh = PomodoroSettings(
+            focusMinutes: 999,
+            shortBreakMinutes: 999,
+            longBreakMinutes: 999,
+            sessionsPerCycle: 99
+        )
+        #expect(clampedHigh.focusMinutes == 120)
+        #expect(clampedHigh.shortBreakMinutes == 60)
+        #expect(clampedHigh.longBreakMinutes == 90)
+        #expect(clampedHigh.sessionsPerCycle == 8)
+    }
+
+    @Test("Persists and loads settings cleanly in UserDefaults")
+    func userDefaultsRoundTrip() {
+        let suiteName = "com.brettsmith.pomo.tests.\(UUID().uuidString)"
+        let store = UserDefaultsSettingsStore(suiteName: suiteName)
+        defer {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
+
+        // Empty store falls back to default
+        #expect(store.load() == .default)
+
+        let custom = PomodoroSettings(
+            focusMinutes: 50,
+            shortBreakMinutes: 10,
+            longBreakMinutes: 25,
+            sessionsPerCycle: 4,
+            soundEnabled: false,
+            notificationsEnabled: false,
+            autoStartNextPhase: true
+        )
+        store.save(custom)
+        #expect(store.load() == custom)
+
+        // Corrupt payload falls back safely to default
+        UserDefaults(suiteName: suiteName)?.set(Data("not-json".utf8), forKey: UserDefaultsSettingsStore.defaultStorageKey)
+        #expect(store.load() == .default)
+    }
+}
