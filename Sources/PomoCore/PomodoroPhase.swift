@@ -16,6 +16,17 @@ public enum PomodoroPhase: String, Codable, Equatable, Hashable, CaseIterable, S
         }
     }
 
+    public var shortTitle: String {
+        switch self {
+        case .focus:
+            return "Focus"
+        case .shortBreak:
+            return "Short"
+        case .longBreak:
+            return "Long"
+        }
+    }
+
     public var isBreak: Bool {
         self != .focus
     }

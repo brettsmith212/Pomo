@@ -6,6 +6,7 @@ import SwiftUI
 @Observable
 final class PopoverNavigationState {
     var showingSettings = false
+    var hoveredPhase: PomodoroPhase?
 }
 
 @MainActor
@@ -193,6 +194,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func showPopover(relativeTo button: NSStatusBarButton) {
         controller.reconcileNow()
         navigationState.showingSettings = false
+        navigationState.hoveredPhase = nil
 
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -266,6 +268,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         removePopoverDismissMonitors()
         navigationState.showingSettings = false
+        navigationState.hoveredPhase = nil
     }
 
     private func installPopoverDismissMonitors() {

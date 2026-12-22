@@ -174,13 +174,17 @@ public struct PomodoroEngine: Equatable, Sendable {
         completedFocusSessionsInCycle = 0
     }
 
-    public mutating func skipPhase() {
-        let previousPhase = phase
-        phase = previousPhase.nextSkipPhase
-        if previousPhase == .longBreak && completedFocusSessionsInCycle >= settings.sessionsPerCycle {
+    public mutating func selectPhase(_ targetPhase: PomodoroPhase) {
+        guard targetPhase != phase else { return }
+        if phase == .longBreak && completedFocusSessionsInCycle >= settings.sessionsPerCycle {
             completedFocusSessionsInCycle = 0
         }
+        phase = targetPhase
         status = .idle
+    }
+
+    public mutating func skipPhase() {
+        selectPhase(phase.nextSkipPhase)
     }
 
     @discardableResult

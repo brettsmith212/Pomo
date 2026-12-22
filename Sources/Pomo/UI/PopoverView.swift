@@ -17,8 +17,10 @@ struct PopoverRootView: View {
             } else {
                 TimerPopoverView(
                     controller: controller,
+                    navigationState: navigationState,
                     onOpenSettings: {
                         controller.refreshLaunchAtLoginStatus()
+                        navigationState.hoveredPhase = nil
                         navigationState.showingSettings = true
                     }
                 )
@@ -32,6 +34,7 @@ struct PopoverRootView: View {
 
 private struct TimerPopoverView: View {
     let controller: PomodoroController
+    let navigationState: PopoverNavigationState
     let onOpenSettings: () -> Void
 
     private var accentColor: Color {
@@ -65,10 +68,15 @@ private struct TimerPopoverView: View {
                     .accessibilityLabel("\(controller.formattedTime) remaining")
 
                 progressBar
-
-                sessionDots
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
+
+            PhaseSelectorView(
+                selectedPhase: controller.phase,
+                accentColor: accentColor,
+                navigationState: navigationState,
+                onSelect: controller.selectPhase
+            )
 
             controls
         }
@@ -124,34 +132,6 @@ private struct TimerPopoverView: View {
         .accessibilityHidden(true)
     }
 
-    private var sessionDots: some View {
-        let total = controller.settings.sessionsPerCycle
-        let completed = controller.completedFocusSessionsInCycle
-
-        return HStack(spacing: 7) {
-            ForEach(0..<total, id: \.self) { index in
-                if index < completed {
-                    Circle()
-                        .fill(accentColor)
-                        .frame(width: 7, height: 7)
-                } else if index == completed && controller.phase == .focus {
-                    Circle()
-                        .strokeBorder(accentColor, lineWidth: 1.5)
-                        .frame(width: 7, height: 7)
-                } else {
-                    Circle()
-                        .fill(.secondary.opacity(0.28))
-                        .frame(width: 6, height: 6)
-                }
-            }
-        }
-        .padding(.top, 2)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "Completed \(completed) of \(total) focus sessions in cycle"
-        )
-    }
-
     private var controls: some View {
         HStack(spacing: 10) {
             Button(action: controller.reset) {
@@ -183,6 +163,166 @@ private struct TimerPopoverView: View {
             .help("Skip to \(controller.phase.nextSkipPhase.title)")
             .accessibilityLabel("Skip to \(controller.phase.nextSkipPhase.title)")
         }
+    }
+}
+
+private struct PhaseSelectorView: View {
+    let selectedPhase: PomodoroPhase
+    let accentColor: Color
+    let navigationState: PopoverNavigationState
+    let onSelect: (PomodoroPhase) -> Void
+
+    @Namespace private var selectionNamespace
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var highContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(PomodoroPhase.allCases, id: \.self) { phase in
+                segmentButton(for: phase)
+                    .matchedGeometryEffect(id: phase, in: selectionNamespace, isSource: true)
+            }
+        }
+        .background {
+            selectedPillBackground
+                .matchedGeometryEffect(id: selectedPhase, in: selectionNamespace, isSource: false)
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(.quaternary.opacity(highContrast ? 1.0 : (colorScheme == .dark ? 0.9 : 0.85)))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    .primary.opacity(highContrast ? 0.35 : (colorScheme == .dark ? 0.1 : 0.08)),
+                    lineWidth: highContrast ? 1 : 0.5
+                )
+        )
+        .animation(
+            reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0),
+            value: selectedPhase
+        )
+        .onKeyPress(.leftArrow) {
+            moveSelection(by: -1)
+        }
+        .onKeyPress(.rightArrow) {
+            moveSelection(by: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Timer mode")
+    }
+
+    private func segmentButton(for phase: PomodoroPhase) -> some View {
+        let isSelected = phase == selectedPhase
+        let isHovered = navigationState.hoveredPhase == phase && !isSelected
+
+        return Button {
+            onSelect(phase)
+        } label: {
+            Text(phase.shortTitle)
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .foregroundStyle(segmentForeground(isSelected: isSelected, isHovered: isHovered))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .padding(.horizontal, 6)
+                .background {
+                    if isHovered {
+                        Capsule()
+                            .fill(
+                                .primary.opacity(
+                                    highContrast
+                                        ? (colorScheme == .dark ? 0.14 : 0.1)
+                                        : (colorScheme == .dark ? 0.06 : 0.045)
+                                )
+                            )
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PhaseSegmentButtonStyle(isSelected: isSelected, colorScheme: colorScheme))
+        .contentShape(.focusEffect, Capsule())
+        .onKeyPress(.return) {
+            onSelect(phase)
+            return .handled
+        }
+        .onHover { hovering in
+            if hovering {
+                navigationState.hoveredPhase = phase
+            } else if navigationState.hoveredPhase == phase {
+                navigationState.hoveredPhase = nil
+            }
+        }
+        .help(isSelected ? "\(phase.title) (Current)" : "Switch to \(phase.title)")
+        .accessibilityLabel(phase.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func moveSelection(by delta: Int) -> KeyPress.Result {
+        let phases = PomodoroPhase.allCases
+        guard let currentIndex = phases.firstIndex(of: selectedPhase) else { return .ignored }
+        let targetIndex = currentIndex + delta
+        guard phases.indices.contains(targetIndex) else { return .handled }
+        onSelect(phases[targetIndex])
+        return .handled
+    }
+
+    @ViewBuilder
+    private var selectedPillBackground: some View {
+        let borderWidth: CGFloat = highContrast ? 1 : 0.75
+        if colorScheme == .dark {
+            Capsule()
+                .fill(accentColor.opacity(highContrast ? 0.36 : 0.28))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(accentColor.opacity(highContrast ? 0.7 : 0.45), lineWidth: borderWidth)
+                )
+        } else {
+            Capsule()
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    Capsule()
+                        .fill(accentColor.opacity(highContrast ? 0.2 : 0.14))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(accentColor.opacity(highContrast ? 0.6 : 0.35), lineWidth: borderWidth)
+                )
+                .shadow(color: .black.opacity(0.08), radius: 1.5, x: 0, y: 0.5)
+        }
+    }
+
+    private func segmentForeground(isSelected: Bool, isHovered: Bool) -> AnyShapeStyle {
+        if isSelected {
+            return AnyShapeStyle(.primary)
+        } else if isHovered {
+            return AnyShapeStyle(.primary.opacity(0.8))
+        } else {
+            return AnyShapeStyle(.secondary)
+        }
+    }
+}
+
+private struct PhaseSegmentButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    let colorScheme: ColorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if configuration.isPressed && !isSelected {
+                    Capsule()
+                        .fill(.primary.opacity(colorScheme == .dark ? 0.1 : 0.08))
+                }
+            }
+            .opacity(configuration.isPressed && !isSelected ? 0.85 : 1)
     }
 }
 

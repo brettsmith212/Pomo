@@ -153,6 +153,13 @@ final class PomodoroController {
         syncStateAndSchedule(at: now)
     }
 
+    func selectPhase(_ newPhase: PomodoroPhase) {
+        guard newPhase != engine.phase else { return }
+        let now = nowProvider()
+        engine.selectPhase(newPhase)
+        syncStateAndSchedule(at: now)
+    }
+
     func skipPhase() {
         let now = nowProvider()
         engine.skipPhase()
