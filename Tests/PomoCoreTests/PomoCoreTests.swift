@@ -143,34 +143,131 @@ struct PomodoroEngineTests {
         #expect(engine.completedFocusSessionsInCycle == 0)
     }
 
-    @Test("Skip phase advances cleanly without crediting incomplete focus sessions")
-    func skipPhaseTransitions() {
+    @Test("Skip phase cycles through Focus -> Short Break -> Long Break -> Focus without crediting incomplete focus sessions")
+    func skipPhaseCyclesAllThreePhases() {
+        #expect(PomodoroPhase.focus.nextSkipPhase == .shortBreak)
+        #expect(PomodoroPhase.shortBreak.nextSkipPhase == .longBreak)
+        #expect(PomodoroPhase.longBreak.nextSkipPhase == .focus)
+
         var engine = PomodoroEngine()
         engine.start(at: epoch)
 
-        // Skip focus -> short break (0 completed)
+        // Running Focus -> idle Short Break (0 completed)
         engine.skipPhase()
         #expect(engine.phase == .shortBreak)
         #expect(engine.isIdle)
         #expect(engine.completedFocusSessionsInCycle == 0)
+        #expect(engine.formattedTime(at: epoch) == "05:00")
 
-        // Skip short break -> focus (still 0 completed)
+        // Paused Short Break -> idle Long Break (still 0 completed)
+        engine.start(at: epoch)
+        _ = engine.pause(at: epoch.addingTimeInterval(30))
+        engine.skipPhase()
+        #expect(engine.phase == .longBreak)
+        #expect(engine.isIdle)
+        #expect(engine.completedFocusSessionsInCycle == 0)
+        #expect(engine.formattedTime(at: epoch) == "15:00")
+
+        // Idle Long Break -> idle Focus (still 0 completed)
         engine.skipPhase()
         #expect(engine.phase == .focus)
         #expect(engine.isIdle)
         #expect(engine.completedFocusSessionsInCycle == 0)
+        #expect(engine.formattedTime(at: epoch) == "25:00")
 
-        // Skip long break -> focus and resets cycle count to 0
-        var longBreakEngine = PomodoroEngine(
+        // Manual skip always settles into idle even when autoStartNextPhase is enabled
+        var autoStartEngine = PomodoroEngine(settings: PomodoroSettings(autoStartNextPhase: true))
+        autoStartEngine.start(at: epoch)
+        autoStartEngine.skipPhase()
+        #expect(autoStartEngine.phase == .shortBreak)
+        #expect(autoStartEngine.isIdle)
+    }
+
+    @Test("Mid-cycle manual skip preserves session progress while skipping an earned long break resets the cycle")
+    func skipPhaseSessionCounterSemantics() {
+        // Mid-cycle from Focus (2 of 4 completed): full 3-phase skip cycle preserves 2/4 progress
+        var midCycle = PomodoroEngine(
             settings: .default,
+            phase: .focus,
+            status: .idle,
+            completedFocusSessionsInCycle: 2
+        )
+        midCycle.skipPhase()
+        #expect(midCycle.phase == .shortBreak)
+        #expect(midCycle.completedFocusSessionsInCycle == 2)
+
+        midCycle.skipPhase()
+        #expect(midCycle.phase == .longBreak)
+        #expect(midCycle.completedFocusSessionsInCycle == 2)
+
+        midCycle.skipPhase()
+        #expect(midCycle.phase == .focus)
+        #expect(midCycle.completedFocusSessionsInCycle == 2)
+
+        // Completing the next two Focus sessions naturally still follows 3 -> Short Break, 4 -> Long Break
+        var now = epoch
+        midCycle.start(at: now)
+        now = now.addingTimeInterval(25 * 60)
+        let thirdFocus = midCycle.reconcile(at: now)
+        #expect(thirdFocus?.nextPhase == .shortBreak)
+        #expect(midCycle.completedFocusSessionsInCycle == 3)
+
+        // Skip short break -> long break -> focus (still 3/4)
+        midCycle.skipPhase()
+        midCycle.skipPhase()
+        #expect(midCycle.phase == .focus)
+        #expect(midCycle.completedFocusSessionsInCycle == 3)
+
+        // 4th natural Focus reaches Long Break with 4/4
+        midCycle.start(at: now)
+        now = now.addingTimeInterval(25 * 60)
+        let fourthFocus = midCycle.reconcile(at: now)
+        #expect(fourthFocus?.nextPhase == .longBreak)
+        #expect(midCycle.phase == .longBreak)
+        #expect(midCycle.completedFocusSessionsInCycle == 4)
+
+        // Skipping earned Long Break resets cycle count to 0 so the next Focus is 1/4 -> Short Break
+        midCycle.skipPhase()
+        #expect(midCycle.phase == .focus)
+        #expect(midCycle.isIdle)
+        #expect(midCycle.completedFocusSessionsInCycle == 0)
+
+        midCycle.start(at: now)
+        now = now.addingTimeInterval(25 * 60)
+        let nextCycleFirstFocus = midCycle.reconcile(at: now)
+        #expect(nextCycleFirstFocus?.nextPhase == .shortBreak)
+        #expect(midCycle.completedFocusSessionsInCycle == 1)
+
+        // Skipping to Long Break mid-cycle and completing it naturally resets the cycle to 0/4 Focus
+        var earlyLongBreak = PomodoroEngine(
+            settings: .default,
+            phase: .shortBreak,
+            status: .idle,
+            completedFocusSessionsInCycle: 2
+        )
+        earlyLongBreak.skipPhase()
+        #expect(earlyLongBreak.phase == .longBreak)
+        #expect(earlyLongBreak.completedFocusSessionsInCycle == 2)
+
+        earlyLongBreak.start(at: epoch)
+        let completedEarlyLongBreak = earlyLongBreak.reconcile(at: epoch.addingTimeInterval(15 * 60))
+        #expect(completedEarlyLongBreak?.completedPhase == .longBreak)
+        #expect(completedEarlyLongBreak?.nextPhase == .focus)
+        #expect(earlyLongBreak.phase == .focus)
+        #expect(earlyLongBreak.completedFocusSessionsInCycle == 0)
+
+        // Reducing sessionsPerCycle mid-cycle clamps count; skipping past Long Break resets cleanly to 0
+        var reducedCycle = PomodoroEngine(
+            settings: PomodoroSettings(sessionsPerCycle: 4),
             phase: .longBreak,
             status: .idle,
-            completedFocusSessionsInCycle: 4
+            completedFocusSessionsInCycle: 3
         )
-        longBreakEngine.skipPhase()
-        #expect(longBreakEngine.phase == .focus)
-        #expect(longBreakEngine.isIdle)
-        #expect(longBreakEngine.completedFocusSessionsInCycle == 0)
+        reducedCycle.updateSettings(PomodoroSettings(sessionsPerCycle: 2))
+        #expect(reducedCycle.completedFocusSessionsInCycle == 2)
+        reducedCycle.skipPhase()
+        #expect(reducedCycle.phase == .focus)
+        #expect(reducedCycle.completedFocusSessionsInCycle == 0)
     }
 
     @Test("Full 4-session Pomodoro cadence transitions Focus -> Short Break -> Long Break -> Focus")

@@ -228,7 +228,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         resetItem.isEnabled = !controller.isIdle
         menu.addItem(resetItem)
 
-        let skipItem = NSMenuItem(title: "Skip Phase", action: #selector(menuSkipPhase), keyEquivalent: "")
+        let skipItem = NSMenuItem(
+            title: "Skip to \(controller.phase.nextSkipPhase.title)",
+            action: #selector(menuSkipPhase),
+            keyEquivalent: ""
+        )
         skipItem.target = self
         menu.addItem(skipItem)
 

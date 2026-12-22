@@ -180,8 +180,8 @@ private struct TimerPopoverView: View {
                     .frame(width: 30, height: 28)
             }
             .buttonStyle(.bordered)
-            .help("Skip Phase")
-            .accessibilityLabel("Skip to next phase")
+            .help("Skip to \(controller.phase.nextSkipPhase.title)")
+            .accessibilityLabel("Skip to \(controller.phase.nextSkipPhase.title)")
         }
     }
 }

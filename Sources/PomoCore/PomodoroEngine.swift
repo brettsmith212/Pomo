@@ -175,13 +175,9 @@ public struct PomodoroEngine: Equatable, Sendable {
     }
 
     public mutating func skipPhase() {
-        switch phase {
-        case .focus:
-            phase = .shortBreak
-        case .shortBreak:
-            phase = .focus
-        case .longBreak:
-            phase = .focus
+        let previousPhase = phase
+        phase = previousPhase.nextSkipPhase
+        if previousPhase == .longBreak && completedFocusSessionsInCycle >= settings.sessionsPerCycle {
             completedFocusSessionsInCycle = 0
         }
         status = .idle

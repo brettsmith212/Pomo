@@ -20,6 +20,18 @@ public enum PomodoroPhase: String, Codable, Equatable, Hashable, CaseIterable, S
         self != .focus
     }
 
+    /// The next phase when manually cycling via Skip: Focus -> Short Break -> Long Break -> Focus.
+    public var nextSkipPhase: PomodoroPhase {
+        switch self {
+        case .focus:
+            return .shortBreak
+        case .shortBreak:
+            return .longBreak
+        case .longBreak:
+            return .focus
+        }
+    }
+
     public var completionTitle: String {
         switch self {
         case .focus:
