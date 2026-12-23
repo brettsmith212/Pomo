@@ -20,6 +20,7 @@ struct PopoverRootView: View {
                     navigationState: navigationState,
                     onOpenSettings: {
                         controller.refreshLaunchAtLoginStatus()
+                        controller.refreshNotificationAuthorizationStatus()
                         navigationState.hoveredPhase = nil
                         navigationState.showingSettings = true
                     }
@@ -331,6 +332,13 @@ private struct SettingsPopoverView: View {
     let onBack: () -> Void
     let onQuit: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var highContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -388,13 +396,24 @@ private struct SettingsPopoverView: View {
                     )
                 )
 
-                toggleRow(
-                    title: "Notifications",
-                    isOn: Binding(
-                        get: { controller.settings.notificationsEnabled },
-                        set: { value in controller.updateSettings { $0.notificationsEnabled = value } }
+                VStack(alignment: .leading, spacing: 6) {
+                    toggleRow(
+                        title: "Notifications",
+                        isOn: Binding(
+                            get: { controller.settings.notificationsEnabled },
+                            set: { value in controller.updateSettings { $0.notificationsEnabled = value } }
+                        )
                     )
-                )
+                    .accessibilityHint(
+                        controller.showsDeniedNotificationsGuidance
+                            ? "Notifications are off in macOS Settings"
+                            : ""
+                    )
+
+                    if controller.showsDeniedNotificationsGuidance {
+                        notificationDeniedCallout
+                    }
+                }
 
                 toggleRow(
                     title: "Auto-Start Next",
@@ -460,6 +479,44 @@ private struct SettingsPopoverView: View {
                 .labelsHidden()
                 .controlSize(.small)
         }
+    }
+
+    private var notificationDeniedCallout: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Image(systemName: "bell.slash")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(highContrast ? Color.primary : Color.orange)
+                .accessibilityHidden(true)
+
+            Text("Off in macOS Settings")
+                .font(.caption)
+                .foregroundStyle(highContrast ? .primary : .secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Open Settings") {
+                controller.openNotificationSettings()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            .help("Open macOS Notification Settings")
+            .accessibilityLabel("Open macOS Notification Settings")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.quaternary.opacity(highContrast ? 1.0 : (colorScheme == .dark ? 0.75 : 0.7)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    .primary.opacity(highContrast ? 0.35 : (colorScheme == .dark ? 0.12 : 0.1)),
+                    lineWidth: highContrast ? 1 : 0.5
+                )
+        )
     }
 
     private func toggleRow(title: String, isOn: Binding<Bool>) -> some View {

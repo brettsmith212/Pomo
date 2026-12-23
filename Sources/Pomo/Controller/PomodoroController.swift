@@ -20,9 +20,14 @@ final class PomodoroController {
     private(set) var completedFocusSessionsInCycle: Int
     private(set) var settings: PomodoroSettings
     private(set) var launchAtLoginEnabled: Bool
+    private(set) var notificationAuthorizationState: NotificationAuthorizationState
 
     var isLaunchAtLoginAvailable: Bool {
         launchAtLoginService.isAvailable
+    }
+
+    var showsDeniedNotificationsGuidance: Bool {
+        notificationAuthorizationState.showsDeniedGuidance(notificationsEnabled: settings.notificationsEnabled)
     }
 
     var isIdle: Bool {
@@ -67,6 +72,11 @@ final class PomodoroController {
     @ObservationIgnored nonisolated(unsafe) private var runningActivity: (any NSObjectProtocol)?
     @ObservationIgnored nonisolated(unsafe) private var wakeObserver: (any NSObjectProtocol)?
     @ObservationIgnored nonisolated(unsafe) private var clockChangeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored nonisolated(unsafe) private var didBecomeActiveObserver: (any NSObjectProtocol)?
+    @ObservationIgnored nonisolated(unsafe) private var notificationStatusTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var notificationActionTask: Task<Void, Never>?
+    @ObservationIgnored private var notificationStateGeneration: UInt64 = 0
+    @ObservationIgnored private var lastAppliedNotificationStateGeneration: UInt64 = 0
 
     init(
         settingsStore: any PomodoroSettingsStoring = UserDefaultsSettingsStore(),
@@ -93,8 +103,10 @@ final class PomodoroController {
         self.completedFocusSessionsInCycle = initialEngine.completedFocusSessionsInCycle
         self.settings = initialEngine.settings
         self.launchAtLoginEnabled = launchAtLoginService.isEnabled
+        self.notificationAuthorizationState = notificationService.isAvailable ? .notDetermined : .unavailable
 
         installSystemObservers()
+        refreshNotificationAuthorizationStatus()
     }
 
     deinit {
@@ -111,11 +123,20 @@ final class PomodoroController {
         if let clockChangeObserver {
             NotificationCenter.default.removeObserver(clockChangeObserver)
         }
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
+        notificationStatusTask?.cancel()
+        notificationActionTask?.cancel()
     }
 
     func shutdown() {
         cancelTickTimer()
         endRunningActivityIfNeeded()
+        notificationStatusTask?.cancel()
+        notificationStatusTask = nil
+        notificationActionTask?.cancel()
+        notificationActionTask = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -124,6 +145,10 @@ final class PomodoroController {
             NotificationCenter.default.removeObserver(clockChangeObserver)
             self.clockChangeObserver = nil
         }
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+            self.didBecomeActiveObserver = nil
+        }
     }
 
     func toggleStartPause() {
@@ -131,7 +156,7 @@ final class PomodoroController {
         let wasRunning = engine.isRunning
 
         if !wasRunning && engine.settings.notificationsEnabled {
-            notificationService.requestAuthorizationIfNeeded()
+            requestNotificationAuthorizationOnTimerStart()
         }
 
         let completion = engine.toggleStartPause(at: now)
@@ -187,7 +212,10 @@ final class PomodoroController {
         settingsStore.save(updated)
 
         if !previouslyEnabledNotifications && updated.notificationsEnabled {
-            notificationService.requestAuthorizationIfNeeded()
+            handleNotificationsEnabledInSettings()
+        } else if previouslyEnabledNotifications && !updated.notificationsEnabled {
+            notificationActionTask?.cancel()
+            notificationActionTask = nil
         }
 
         syncStateAndSchedule(at: nowProvider())
@@ -204,6 +232,22 @@ final class PomodoroController {
         }
     }
 
+    func refreshNotificationAuthorizationStatus() {
+        guard notificationService.isAvailable else { return }
+        notificationStatusTask?.cancel()
+        let generation = nextNotificationStateGeneration()
+        notificationStatusTask = Task { [weak self] in
+            guard let self else { return }
+            let state = await self.notificationService.authorizationState()
+            guard !Task.isCancelled else { return }
+            self.applyNotificationAuthorizationState(state, generation: generation)
+        }
+    }
+
+    func openNotificationSettings() {
+        notificationService.openSystemNotificationSettings()
+    }
+
     // MARK: - Private
 
     private func installSystemObservers() {
@@ -214,6 +258,7 @@ final class PomodoroController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.reconcileNow()
+                self?.refreshNotificationAuthorizationStatus()
             }
         }
 
@@ -224,6 +269,78 @@ final class PomodoroController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.reconcileNow()
+            }
+        }
+
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshNotificationAuthorizationStatus()
+                self?.refreshLaunchAtLoginStatus()
+            }
+        }
+    }
+
+    private func nextNotificationStateGeneration() -> UInt64 {
+        notificationStateGeneration &+= 1
+        return notificationStateGeneration
+    }
+
+    private func applyNotificationAuthorizationState(
+        _ state: NotificationAuthorizationState,
+        generation: UInt64
+    ) {
+        guard generation >= lastAppliedNotificationStateGeneration else { return }
+        lastAppliedNotificationStateGeneration = generation
+        if notificationAuthorizationState != state {
+            notificationAuthorizationState = state
+        }
+    }
+
+    private func requestNotificationAuthorizationOnTimerStart() {
+        guard notificationService.isAvailable else { return }
+        notificationActionTask?.cancel()
+        let generation = nextNotificationStateGeneration()
+        notificationActionTask = Task { [weak self] in
+            guard let self else { return }
+            let current = await self.notificationService.authorizationState()
+            guard !Task.isCancelled else { return }
+            self.applyNotificationAuthorizationState(current, generation: generation)
+            guard self.engine.settings.notificationsEnabled,
+                  current.timerStartAction == .requestAuthorization
+            else { return }
+
+            let promptGeneration = self.nextNotificationStateGeneration()
+            let updated = await self.notificationService.requestAuthorizationIfNeeded()
+            guard !Task.isCancelled else { return }
+            self.applyNotificationAuthorizationState(updated, generation: promptGeneration)
+        }
+    }
+
+    private func handleNotificationsEnabledInSettings() {
+        guard notificationService.isAvailable else { return }
+        notificationActionTask?.cancel()
+        let generation = nextNotificationStateGeneration()
+        notificationActionTask = Task { [weak self] in
+            guard let self else { return }
+            let current = await self.notificationService.authorizationState()
+            guard !Task.isCancelled else { return }
+            self.applyNotificationAuthorizationState(current, generation: generation)
+            guard self.engine.settings.notificationsEnabled else { return }
+
+            switch current.enableToggleAction {
+            case .requestAuthorization:
+                let promptGeneration = self.nextNotificationStateGeneration()
+                let updated = await self.notificationService.requestAuthorizationIfNeeded()
+                guard !Task.isCancelled else { return }
+                self.applyNotificationAuthorizationState(updated, generation: promptGeneration)
+            case .openSystemSettings:
+                self.notificationService.openSystemNotificationSettings()
+            case .none:
+                break
             }
         }
     }
@@ -237,8 +354,13 @@ final class PomodoroController {
         if engine.settings.soundEnabled && isTimely {
             soundPlayer.playCompletionChime()
         }
-        if engine.settings.notificationsEnabled {
-            notificationService.deliverCompletion(for: event)
+        if engine.settings.notificationsEnabled && notificationService.isAvailable {
+            let generation = nextNotificationStateGeneration()
+            Task { [weak self] in
+                guard let self else { return }
+                let state = await self.notificationService.deliverCompletion(for: event)
+                self.applyNotificationAuthorizationState(state, generation: generation)
+            }
         }
     }
 

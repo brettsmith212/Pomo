@@ -681,3 +681,44 @@ struct PomodoroSettingsTests {
         #expect(store.load() == .default)
     }
 }
+
+@Suite("NotificationAuthorizationState")
+struct NotificationAuthorizationStateTests {
+    @Test("Only authorized and provisional states can deliver notifications")
+    func deliveryEligibility() {
+        #expect(NotificationAuthorizationState.authorized.canDeliverNotifications)
+        #expect(NotificationAuthorizationState.provisional.canDeliverNotifications)
+        #expect(!NotificationAuthorizationState.notDetermined.canDeliverNotifications)
+        #expect(!NotificationAuthorizationState.denied.canDeliverNotifications)
+        #expect(!NotificationAuthorizationState.unavailable.canDeliverNotifications)
+    }
+
+    @Test("Denied guidance only shows when in-app notifications are enabled and macOS status is denied")
+    func deniedGuidanceVisibility() {
+        #expect(NotificationAuthorizationState.denied.showsDeniedGuidance(notificationsEnabled: true))
+        #expect(!NotificationAuthorizationState.denied.showsDeniedGuidance(notificationsEnabled: false))
+
+        for state: NotificationAuthorizationState in [.unavailable, .notDetermined, .authorized, .provisional] {
+            #expect(!state.showsDeniedGuidance(notificationsEnabled: true))
+            #expect(!state.showsDeniedGuidance(notificationsEnabled: false))
+        }
+    }
+
+    @Test("Timer start prompts only when notDetermined and never opens System Settings unexpectedly")
+    func timerStartAction() {
+        #expect(NotificationAuthorizationState.notDetermined.timerStartAction == .requestAuthorization)
+        #expect(NotificationAuthorizationState.denied.timerStartAction == .none)
+        #expect(NotificationAuthorizationState.authorized.timerStartAction == .none)
+        #expect(NotificationAuthorizationState.provisional.timerStartAction == .none)
+        #expect(NotificationAuthorizationState.unavailable.timerStartAction == .none)
+    }
+
+    @Test("Enabling Notifications toggle prompts when notDetermined and opens System Settings when denied")
+    func enableToggleAction() {
+        #expect(NotificationAuthorizationState.notDetermined.enableToggleAction == .requestAuthorization)
+        #expect(NotificationAuthorizationState.denied.enableToggleAction == .openSystemSettings)
+        #expect(NotificationAuthorizationState.authorized.enableToggleAction == .none)
+        #expect(NotificationAuthorizationState.provisional.enableToggleAction == .none)
+        #expect(NotificationAuthorizationState.unavailable.enableToggleAction == .none)
+    }
+}

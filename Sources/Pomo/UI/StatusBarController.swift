@@ -193,6 +193,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     private func showPopover(relativeTo button: NSStatusBarButton) {
         controller.reconcileNow()
+        controller.refreshNotificationAuthorizationStatus()
         navigationState.showingSettings = false
         navigationState.hoveredPhase = nil
 
